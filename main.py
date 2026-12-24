@@ -5,19 +5,17 @@ import unicodedata
 import re
 import time
 import math
+import uuid
 from bs4 import BeautifulSoup
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # --- CONFIGURAÇÕES E CONSTANTES ---
-TOKEN = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJpc3MiOiJ2aXBjb21tZXJjZSIsImF1ZCI6ImFwaS1hZG1pbiIsInN1YiI6IjZiYzQ4NjdlLWRjYTktMTFlOS04NzQyLTAyMGQ3OTM1OWNhMCIsInZpcGNvbW1lcmNlQ2xpZW50ZUlkIjpudWxsLCJpYXQiOjE3NTE5MjQ5MjgsInZlciI6MSwiY2xpZW50IjpudWxsLCJvcGVyYXRvciI6bnVsbCwib3JnIjoiMTYxIn0.yDCjqkeJv7D3wJ0T_fu3AaKlX9s5PQYXD19cESWpH-j3F_Is-Zb-bDdUvduwoI_RkOeqbYCuxN0ppQQXb1ArVg"
 ORG_ID = "161"
-HEADERS_SHIBATA = {
-    "Authorization": f"Bearer {TOKEN}",
-    "organizationid": ORG_ID,
-    "sessao-id": "4ea572793a132ad95d7e758a4eaf6b09",
-    "domainkey": "loja.shibata.com.br",
-    "User-Agent": "Mozilla/5.0"
-}
+DOMINIO_SHIBATA = "loja.shibata.com.br"
+API_SHIBATA = f"https://services.vipcommerce.com.br/api-admin/v1/org/{ORG_ID}"
+# Credenciais públicas de visitante (as mesmas que o site da loja envia para qualquer pessoa)
+USUARIO_LOJA_SHIBATA = "loja"
+CHAVE_LOJA_SHIBATA = "df072f85df9bf7dd71b6811c34bdbaa4f219d98775b56cff9dfa5f8ca1bf8469"
 
 LOGO_SHIBATA_URL = "https://rawcdn.githack.com/gymbr/precosmercados/main/logo-shibata.png"
 LOGO_NAGUMO_URL = "https://rawcdn.githack.com/gymbr/precosmercados/main/logo-nagumo2.png"
@@ -362,13 +360,81 @@ def buscar_nagumo_turbo_total(termo_usuario):
 
     return sorted(final_list, key=lambda x: x['sort_val'])
 
-def buscar_pagina_shibata(termo, pagina):
-    url = f"https://services.vipcommerce.com.br/api-admin/v1/org/{ORG_ID}/filial/1/centro_distribuicao/1/loja/buscas/produtos/termo/{termo}?page={pagina}"
+# --- LÓGICA SHIBATA (AUTENTICAÇÃO E BUSCA) ---
+@st.cache_data(ttl=1800, show_spinner=False)
+def obter_headers_shibata():
+    """Gera um token e uma sessão de visitante, como o site da loja faz ao abrir"""
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "DomainKey": DOMINIO_SHIBATA,
+        "OrganizationID": ORG_ID,
+        "Origin": f"https://www.{DOMINIO_SHIBATA}",
+        "Referer": f"https://www.{DOMINIO_SHIBATA}/",
+        "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+        "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36",
+        "sessao-id": uuid.uuid4().hex
+    }
+    r = requests.post(
+        f"{API_SHIBATA}/auth/loja/login",
+        headers=headers,
+        json={"domain": DOMINIO_SHIBATA, "username": USUARIO_LOJA_SHIBATA, "key": CHAVE_LOJA_SHIBATA},
+        timeout=10
+    )
+    if r.status_code != 200:
+        # mostra quem recusou e o que respondeu, para diagnóstico
+        corpo = " ".join(re.sub(r'<[^>]+>', ' ', r.text).split())[:200]
+        raise ValueError(f"HTTP {r.status_code}, servidor {r.headers.get('server', '?')}: {corpo or 'sem resposta'}")
+    token = r.json().get('data')
+    if not token or not isinstance(token, str):
+        raise ValueError("login não retornou token")
+    headers["Authorization"] = f"Bearer {token}"
+
     try:
-        r = requests.get(url, headers=HEADERS_SHIBATA, timeout=10)
-        if r.status_code == 200: return r.json().get('data', {}).get('produtos', [])
-    except: pass
-    return []
+        r = requests.get(f"{API_SHIBATA}/loja/sessao_cliente", headers=headers, timeout=10)
+        r.raise_for_status()
+        headers["sessao-id"] = r.json()['data']['sessao_id']
+    except Exception:
+        pass  # mantém o sessao-id gerado acima
+
+    return headers
+
+def buscar_pagina_shibata(termo, pagina, headers):
+    """Retorna (produtos, erro)"""
+    termo_url = re.sub(r'[\\/\s%?=]', '+', termo.strip())  # mesmo formato usado pelo site
+    url = f"{API_SHIBATA}/filial/1/centro_distribuicao/1/loja/buscas/produtos/termo/{termo_url}?page={pagina}"
+    try:
+        r = requests.get(url, headers=headers, timeout=10)
+        if r.status_code == 200: return r.json().get('data', {}).get('produtos', []), None
+        return [], r.status_code
+    except Exception as e:
+        return [], type(e).__name__
+
+def buscar_shibata(termos_busca):
+    """Busca todas as páginas; se o token for recusado, gera outro e tenta mais uma vez"""
+    produtos, erros = [], []
+    for tentativa in range(2):
+        try:
+            headers = obter_headers_shibata()
+        except Exception as e:
+            return [], f"falha no login ({e})"
+
+        produtos, erros = [], []
+        with ThreadPoolExecutor(max_workers=8) as exe:
+            fs = [exe.submit(buscar_pagina_shibata, t, p, headers) for t in termos_busca for p in range(1, 6)]
+            for f in as_completed(fs):
+                itens, erro = f.result()
+                produtos.extend(itens)
+                if erro: erros.append(erro)
+
+        if tentativa == 0 and (401 in erros or 403 in erros):
+            obter_headers_shibata.clear()
+            continue
+        break
+
+    if not produtos and erros:
+        return [], f"erro na busca ({erros[0]})"
+    return produtos, None
 
 # --- FUNÇÕES DE RENDERIZAÇÃO ---
 def render_shibata_item(p):
@@ -620,10 +686,7 @@ if termo:
 
     with st.spinner("🔍 Buscando nos mercados..."):
         # --- PROCESSAMENTO SHIBATA ---
-        raw_shibata = []
-        with ThreadPoolExecutor(max_workers=8) as exe:
-            fs = [exe.submit(buscar_pagina_shibata, t, p) for t in termos_busca for p in range(1, 6)]
-            for f in as_completed(fs): raw_shibata.extend(f.result())
+        raw_shibata, erro_shibata = buscar_shibata(termos_busca)
 
         vistos_shibata = set()
         shibata_final = []
@@ -682,6 +745,9 @@ if termo:
 
         # --- PROCESSAMENTO NAGUMO TURBO ---
         nagumo_final = buscar_nagumo_turbo_total(termo)
+
+    if erro_shibata:
+        st.error(f"Shibata indisponível: {erro_shibata}")
 
     # --- LISTA UNIFICADA (Shibata + Nagumo misturados, ordenados por preço) ---
     todos_produtos = []
