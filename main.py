@@ -628,7 +628,7 @@ def render_shibata_item(p):
             <a href='{p['url_final']}' target='_blank' class='product-image' style='text-decoration:none;'>
                 <img src='{img}' width='80' style='background-color: white; border-top-left-radius: 6px; border-top-right-radius: 6px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; display: block;'/>
                 <img src='{LOGO_SHIBATA_URL}' width='80'
-                    style='background-color: white; display: block; margin: 0 auto; border-top: 1.5px solid black; border-top-left-radius: 0; border-top-right-radius: 0; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; padding: 3px;'/>
+                    style='background-color: white; display: block; margin: 0 auto; border-top: 1.5px solid black; border-top-left-radius: 0; border-top-right-radius: 0; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; padding: 4.7px 3px; height: {ALTURA_LOGO}; box-sizing: border-box; object-fit: contain;'/>
             </a>
             <div class='product-info'>
                 <div style='margin-bottom: 4px;'><a href='{p['url_final']}' target='_blank' style='text-decoration:none; color:inherit;'><b>{descricao_modificada}</b></a></div>
