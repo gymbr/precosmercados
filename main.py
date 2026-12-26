@@ -27,6 +27,7 @@ REGION_ID_BASE64 = "U1cjYXRhY2FkYW9icjY1Ng=="
 SELLER_ID = "atacadaobr656"
 LOGO_ATACADAO_URL = "https://rawcdn.githack.com/gymbr/precosmercados/main/logo-atacadao.png"
 ITENS_POR_PAGINA = 24
+ALTURA_LOGO = "27px"  # altura do logo do Shibata, usada nos logos do Nagumo e Atacadão
 FOOTER_HEIGHT = "56px"  # ← Ajuste aqui a altura do rodapé
 
 # Sessão global do requests para manter e validar os cookies do servidor
@@ -663,7 +664,7 @@ def render_nagumo_item(p):
         <div style="display: flex; align-items: flex-start; gap: 10px; margin-bottom: 0rem; flex-wrap: wrap;">
             <a href='{p['link']}' target='_blank' style='flex: 0 0 auto; text-decoration:none;'>
                 <img src="{img}" width="80" style="background-color: white; border-top-left-radius: 6px; border-top-right-radius: 6px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; display: block;"/>
-                <img src="{LOGO_NAGUMO_URL}" width="80" style="border-top-left-radius: 0; border-top-right-radius: 0; border-bottom-left-radius: 6px; border-bottom-right-radius: 6px; border: 1.5px solid white; padding: 0px; display: block;"/>
+                <img src="{LOGO_NAGUMO_URL}" width="80" style="height: {ALTURA_LOGO}; box-sizing: border-box; object-fit: contain; background-color: #153561; border-top-left-radius: 0; border-top-right-radius: 0; border-bottom-left-radius: 6px; border-bottom-right-radius: 6px; border: 1.5px solid white; padding: 0px; display: block;"/>
             </a>
             <div style="flex: 1; word-break: break-word; overflow-wrap: anywhere;">
                 <div style="margin-bottom: 4px;"><a href='{p['link']}' target='_blank' style='text-decoration:none; color:inherit;'><strong>{titulo}</strong></a></div>
@@ -708,7 +709,7 @@ def render_atacadao_item(p):
         f"<div class='product-container'>"
         f"<a href='{p['link']}' target='_blank' class='product-image' style='text-decoration:none;'>"
         f"<img src='{img}' width='80' style='background-color: white; border-top-left-radius: 6px; border-top-right-radius: 6px; display: block;'/>"
-        f"<img src='{LOGO_ATACADAO_URL}' width='80' style='background-color: white; display: block; border-top: 1.5px solid black; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; padding: 3px;'/>"
+        f"<img src='{LOGO_ATACADAO_URL}' width='80' style='height: {ALTURA_LOGO}; box-sizing: border-box; object-fit: contain; background-color: white; display: block; border-top: 1.5px solid black; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; padding: 3px;'/>"
         f"</a>"
         f"<div class='product-info'>"
         f"<div style='margin-bottom: 4px;'><a href='{p['link']}' target='_blank' style='text-decoration:none; color:inherit;'><b>{p['productName']}</b></a></div>"
