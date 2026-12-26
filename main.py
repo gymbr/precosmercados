@@ -43,6 +43,9 @@ def gerar_formas_variantes(termo):
     else: variantes.add(termo + "s")
     return list(variantes)
 
+def formatar_reais(valor, casas=2):
+    return f"R$ {valor:.{casas}f}".replace('.', ',')
+
 def slugify(text):
     text = remover_acentos(text)
     text = re.sub(r'[^a-z0-9\s-]', '', text).strip()
@@ -580,7 +583,7 @@ def render_shibata_item(p):
             u = match.group(2).lower()
             if u == "g": q /= 1000; u = "kg"
             elif u == "ml": q /= 1000; u = "l"
-            if q > 0: preco_info_extra += f"<div style='color:gray; font-size:0.75em;'>R$ {preco_total / q:.2f}/{u}</div>"
+            if q > 0: preco_info_extra += f"<div style='color:gray; font-size:0.75em;'>{formatar_reais(preco_total / q, 2)}/{u}</div>"
         except: pass
 
     if 'papel higienico' in remover_acentos(descricao):
@@ -590,7 +593,7 @@ def render_shibata_item(p):
     total_folhas, preco_por_folha = calcular_preco_papel_toalha(descricao, preco_total)
     if total_folhas and preco_por_folha:
         descricao_modificada += f" <span style='color:gray;'>({total_folhas} folhas)</span>"
-        preco_info_extra += f"<div style='color:gray; font-size:0.75em;'>R$ {preco_por_folha:.3f}/folha</div>"
+        preco_info_extra += f"<div style='color:gray; font-size:0.75em;'>{formatar_reais(preco_por_folha, 3)}/folha</div>"
     else:
         _, preco_por_metro_str = calcular_precos_papel(descricao, preco_total)
         if preco_por_metro_str:
@@ -601,21 +604,21 @@ def render_shibata_item(p):
 
     if not preco_info_extra:
         if re.search(r'1\s*d[uú]zia', descricao.lower()):
-            preco_info_extra += f"<div style='color:gray; font-size:0.75em;'>R$ {preco_total / 12:.4f}/unidade (duzia)</div>"
+            preco_info_extra += f"<div style='color:gray; font-size:0.75em;'>{formatar_reais(preco_total / 12, 4)}/unidade (duzia)</div>"
         else:
             match_contavel = re.search(r'(\d+)\s*(unidades?|ovos?)\b', descricao.lower())
             if match_contavel:
                 try:
                     qtd = int(match_contavel.group(1))
                     if qtd > 1:
-                        preco_info_extra += f"<div style='color:gray; font-size:0.75em;'>R$ {preco_total / qtd:.4f}/unidade</div>"
+                        preco_info_extra += f"<div style='color:gray; font-size:0.75em;'>{formatar_reais(preco_total / qtd, 4)}/unidade</div>"
                 except: pass
 
     oferta = p.get('oferta') or {}
     if p.get('em_oferta') and oferta.get('preco_oferta') and oferta.get('preco_antigo'):
         preco_antigo_val = float(oferta.get('preco_antigo'))
         desconto = round(100 * (preco_antigo_val - float(oferta.get('preco_oferta'))) / preco_antigo_val) if preco_antigo_val else 0
-        preco_html = f"<div><b>{preco_formatado}</b><br> <span style='color:red;font-weight: bold;'>({desconto}% OFF)</span></div><div><span style='color:gray; text-decoration: line-through;'>R$ {preco_antigo_val:.2f}</span></div>"
+        preco_html = f"<div><b>{preco_formatado}</b> <span style='color:red;font-weight: bold;'>({desconto}% OFF)</span></div><div><span style='color:gray; text-decoration: line-through;'>{formatar_reais(preco_antigo_val)}</span></div>"
     else:
         preco_html = f"<div><b>{preco_formatado}</b></div>"
 
@@ -652,9 +655,9 @@ def render_nagumo_item(p):
 
     if p.get('has_promo') and preco_final < preco_normal and preco_normal > 0:
         desconto_percentual = ((preco_normal - preco_final) / preco_normal) * 100
-        preco_html = f"<span style='font-weight: bold; font-size: 1rem;'>R$ {preco_final:.2f}</span><br><span style='color: red; font-weight: bold;'> ({desconto_percentual:.0f}% OFF)</span><br><span style='text-decoration: line-through; color: gray;'>R$ {preco_normal:.2f}</span>"
+        preco_html = f"<span style='font-weight: bold; font-size: 1rem;'>{formatar_reais(preco_final)}</span> <span style='color: red; font-weight: bold;'>({desconto_percentual:.0f}% OFF)</span><br><span style='text-decoration: line-through; color: gray;'>{formatar_reais(preco_normal)}</span>"
     else:
-        preco_html = f"<span style='font-weight: bold; font-size: 1rem;'>R$ {preco_final:.2f}</span>"
+        preco_html = f"<span style='font-weight: bold; font-size: 1rem;'>{formatar_reais(preco_final)}</span>"
 
     st.markdown(f"""
         <div style="display: flex; align-items: flex-start; gap: 10px; margin-bottom: 0rem; flex-wrap: wrap;">
