@@ -1,6 +1,7 @@
 import streamlit as st
 import streamlit.components.v1 as components
 import requests
+import json
 import unicodedata
 import re
 import time
@@ -21,6 +22,10 @@ LOGO_SHIBATA_URL = "https://rawcdn.githack.com/gymbr/precosmercados/main/logo-sh
 LOGO_NAGUMO_URL = "https://rawcdn.githack.com/gymbr/precosmercados/main/logo-nagumo2.png"
 DEFAULT_IMAGE_URL = "https://rawcdn.githack.com/gymbr/precosmercados/main/sem-imagem.png"
 ID_LOJA = "22"
+# Atacadão
+REGION_ID_BASE64 = "U1cjYXRhY2FkYW9icjY1Ng=="
+SELLER_ID = "atacadaobr656"
+LOGO_ATACADAO_URL = "https://rawcdn.githack.com/gymbr/precosmercados/main/logo-atacadao.png"
 ITENS_POR_PAGINA = 24
 FOOTER_HEIGHT = "56px"  # ← Ajuste aqui a altura do rodapé
 
@@ -436,6 +441,128 @@ def buscar_shibata(termos_busca):
         return [], f"erro na busca ({erros[0]})"
     return produtos, None
 
+# --- LÓGICA ATACADÃO ---
+def calcular_valor_unitario(nome, preco):
+    """Retorna o valor numérico do preço por medida para ordenação e a string formatada."""
+    padrao = r"(\d+(?:[.,]\d+)?)\s*(kg|g|l|ml|un|uni|unid)"
+    match = re.search(padrao, nome, re.IGNORECASE)
+
+    if match and preco > 0:
+        qtd = float(match.group(1).replace(',', '.'))
+        unidade = match.group(2).lower()
+
+        if qtd <= 0:
+            return float('inf'), ""
+        if unidade == 'g':
+            valor = (preco / qtd) * 1000
+            return valor, f"R$ {valor:.2f}/kg".replace('.', ',')
+        elif unidade == 'ml':
+            valor = (preco / qtd) * 1000
+            return valor, f"R$ {valor:.2f}/L".replace('.', ',')
+        elif unidade in ['kg', 'l', 'un', 'uni', 'unid']:
+            valor = preco / qtd
+            suffix = 'un' if 'un' in unidade else unidade
+            return valor, f"R$ {valor:.2f}/{suffix}".replace('.', ',')
+
+    return float('inf'), ""
+
+def atacadao_unidade_do_preco(nome):
+    """Para itens vendidos por medida ("Banana Prata Quilo"), retorna o sufixo do preço"""
+    match = re.search(r'(\d\s*)?\b(quilo|kg|litro|unidade|un)\b\.?\s*$', remover_acentos(nome))
+    if not match or match.group(1): return ""  # com número antes é tamanho de embalagem
+    return {"quilo": "/kg", "kg": "/kg", "litro": "/L"}.get(match.group(2), "/un")
+
+def atacadao_disponivel(offers):
+    """Descarta itens sem oferta, sem preço, sem estoque ou marcados como fora de estoque"""
+    if not offers: return False
+    oferta = offers[0]
+    situacao = str(oferta.get('availability') or '')
+    if situacao and not situacao.endswith('InStock'): return False
+    if oferta.get('quantity') == 0: return False
+    return (oferta.get('price') or 0) > 0
+
+def buscar_atacadao(termo_busca):
+    """Retorna (itens, erro). Roda em segundo plano, por isso não chama nada do Streamlit."""
+    url = "https://www.atacadao.com.br/api/graphql?operationName=ProductsQuery"
+    lista_itens = []
+    erro = None
+    after = 0
+    first = 50
+
+    # Mesma regra do Shibata e Nagumo: ignora acentos e aceita parte da palavra
+    palavras_chave = remover_acentos(termo_busca).split()
+
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "*/*"
+    }
+
+    while True:
+        payload = {
+            "operationName": "ProductsQuery",
+            "variables": {
+                "first": first,
+                "after": str(after),
+                "sort": "score_desc",
+                "term": termo_busca,
+                "selectedFacets": [
+                    {"key": "region-id", "value": REGION_ID_BASE64},
+                    {"key": "channel", "value": json.dumps({
+                        "salesChannel": "1", "seller": SELLER_ID, "regionId": REGION_ID_BASE64
+                    })},
+                    {"key": "locale", "value": "pt-BR"}
+                ]
+            }
+        }
+
+        try:
+            response = requests.post(url, json=payload, headers=headers, timeout=15)
+            if response.status_code != 200:
+                erro = f"HTTP {response.status_code}"
+                break
+
+            data = response.json()
+            products = data.get('data', {}).get('search', {}).get('products', {}).get('edges', [])
+            if not products: break
+
+            for edge in products:
+                node = edge.get('node', {})
+                nome_produto = node.get('name', '')
+
+                nome_norm = remover_acentos(nome_produto)
+                if all(k in nome_norm for k in palavras_chave):
+                    offers = node.get('offers', {}).get('offers', [])
+                    if not atacadao_disponivel(offers):
+                        continue
+                    price = offers[0]['price']
+                    price_atacado = offers[1].get('price') if len(offers) > 1 else None
+
+                    val_num, texto_medida = calcular_valor_unitario(nome_produto, price)
+                    sufixo = atacadao_unidade_do_preco(nome_produto)
+                    if sufixo:
+                        val_num, texto_medida = price, ""  # o próprio preço já é por medida
+
+                    lista_itens.append({
+                        "productName": nome_produto,
+                        "price": price,
+                        "price_atacado": price_atacado,
+                        "price_unit_val": val_num,
+                        "medida_txt": texto_medida,
+                        "sufixo": sufixo,
+                        "link": f"https://www.atacadao.com.br/{node.get('slug')}/p",
+                        "img": (node.get('image') or [{}])[0].get('url', '')
+                    })
+
+            total_count = data.get('data', {}).get('search', {}).get('products', {}).get('pageInfo', {}).get('totalCount', 0)
+            after += first
+            if after >= total_count: break
+        except Exception as e:
+            erro = type(e).__name__
+            break
+
+    return sorted(lista_itens, key=lambda x: x['price_unit_val']), erro
+
 # --- FUNÇÕES DE RENDERIZAÇÃO ---
 def render_shibata_item(p):
     img = f"https://produto-assets-vipcommerce-com-br.br-se1.magaluobjects.com/500x500/{p.get('imagem')}" if p.get('imagem') else DEFAULT_IMAGE_URL
@@ -536,9 +663,9 @@ def render_nagumo_item(p):
                 <img src="{LOGO_NAGUMO_URL}" width="80" style="border-top-left-radius: 0; border-top-right-radius: 0; border-bottom-left-radius: 6px; border-bottom-right-radius: 6px; border: 1.5px solid white; padding: 0px; display: block;"/>
             </a>
             <div style="flex: 1; word-break: break-word; overflow-wrap: anywhere;">
-                <a href='{p['link']}' target='_blank' style='text-decoration:none; color:inherit;'><strong>{titulo}</strong></a><br>
-                <strong>{preco_html}</strong><br>
-                <div style="margin-top: 4px; font-size: 0.85em; color: gray;">{p['calc_label']}</div>
+                <div style="margin-bottom: 4px;"><a href='{p['link']}' target='_blank' style='text-decoration:none; color:inherit;'><strong>{titulo}</strong></a></div>
+                <div><strong>{preco_html}</strong></div>
+                <div style="color: gray;">{p['calc_label']}</div>
             </div>
         </div>
         <hr class='product-separator' />
@@ -561,6 +688,61 @@ def render_lista(produtos):
         </div>
     """, unsafe_allow_html=True)
 
+def render_atacadao_item(p):
+    img = p['img'] or DEFAULT_IMAGE_URL
+    medida_html = f"<div style='color:gray;'>{p['medida_txt']}</div>" if p['medida_txt'] else ""
+
+    p_normal = f"R$ {p['price']:.2f}".replace('.', ',') + p['sufixo']
+    if p['price_atacado']:
+        p_atacado = f"R$ {p['price_atacado']:.2f}".replace('.', ',') + p['sufixo']
+        preco_html = f"<div><b>{p_normal}</b> <span class='info-cinza'>(Varejo)</span></div><div><b style='color:green;'>{p_atacado}</b> <span class='info-cinza'>(Atacado)</span></div>"
+    else:
+        preco_html = f"<div><b>{p_normal}</b></div>"
+
+    # HTML sem linhas em branco nem recuo: uma linha vazia (produto sem preço por medida)
+    # fazia o Markdown exibir o restante como bloco de código
+    st.markdown(
+        f"<div class='product-container'>"
+        f"<a href='{p['link']}' target='_blank' class='product-image' style='text-decoration:none;'>"
+        f"<img src='{img}' width='80' style='background-color: white; border-top-left-radius: 6px; border-top-right-radius: 6px; display: block;'/>"
+        f"<img src='{LOGO_ATACADAO_URL}' width='80' style='background-color: white; display: block; border-top: 1.5px solid black; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; padding: 3px;'/>"
+        f"</a>"
+        f"<div class='product-info'>"
+        f"<div style='margin-bottom: 4px;'><a href='{p['link']}' target='_blank' style='text-decoration:none; color:inherit;'><b>{p['productName']}</b></a></div>"
+        f"<div>{preco_html}</div>"
+        f"{medida_html}"
+        f"</div></div>"
+        f"<hr class='product-separator' />",
+        unsafe_allow_html=True
+    )
+
+def render_lista_atacadao(produtos):
+    if not produtos:
+        st.warning("Nenhum produto encontrado.")
+        return
+    st.markdown(f"<small>🔎 {len(produtos)} produto(s) encontrado(s).</small>", unsafe_allow_html=True)
+    for p in produtos:
+        render_atacadao_item(p)
+    st.markdown(f"""
+        <div style="height:{FOOTER_HEIGHT}; display:flex; align-items:center; justify-content:center;
+                    border-top:1px solid #333; margin-top:6px; color:gray; font-size:0.7rem;">
+            🛒 Preços Mercados &nbsp;·&nbsp; Atacadão
+        </div>
+    """, unsafe_allow_html=True)
+
+def estilo_aba_atacadao(total=None):
+    """Complementa o título da 4ª aba via CSS: círculo girando (carregando) ou a quantidade.
+    Assim a aba não é recriada e o usuário não é tirado da aba em que está."""
+    seletor = '[role="tablist"] [role="tab"]:nth-of-type(4)::after'
+    if total is None:
+        regra = """content: ""; display: inline-block; flex-shrink: 0;
+            width: 10px; height: 10px; margin-left: 6px;
+            border: 2px solid rgba(128,128,128,0.35); border-top-color: #FFD600;
+            border-radius: 50%; animation: giro-atacadao 0.8s linear infinite;"""
+    else:
+        regra = f'content: "({total})"; margin-left: 4px; white-space: nowrap;'
+    return f"<style>@keyframes giro-atacadao {{ to {{ transform: rotate(360deg); }} }} {seletor} {{ {regra} }}</style>"
+
 # --- INTERFACE STREAMLIT ---
 st.set_page_config(page_title="Preços Mercados", page_icon="🛒", layout="wide")
 
@@ -582,7 +764,7 @@ st.markdown("""
         input[type="text"] { font-size: 0.8rem !important; }
 
         /* Produto */
-        .product-container { display: flex; align-items: center; gap: 10px; }
+        .product-container { display: flex; align-items: flex-start; gap: 10px; }
         .product-image { min-width: 80px; max-width: 80px; flex-shrink: 0; }
         .product-info { flex: 1 1 auto; min-width: 0; word-break: break-word; overflow-wrap: break-word; }
         hr.product-separator { border: none; border-top: 1px solid #eee; margin: 10px 0; }
@@ -684,6 +866,11 @@ if termo:
     termos_busca = gerar_formas_variantes(remover_acentos(termo))
     palavras_chave = remover_acentos(termo).split()
 
+    # Atacadão começa junto, em paralelo, mas ninguém espera por ele aqui
+    executor_atacadao = ThreadPoolExecutor(max_workers=1)
+    futuro_atacadao = executor_atacadao.submit(buscar_atacadao, termo)
+    executor_atacadao.shutdown(wait=False)
+
     with st.spinner("🔍 Buscando nos mercados..."):
         # --- PROCESSAMENTO SHIBATA ---
         raw_shibata, erro_shibata = buscar_shibata(termos_busca)
@@ -761,11 +948,19 @@ if termo:
     shibata_lista = [p for p in todos_produtos if p['source'] == 'shibata']
 
     # --- ABAS ---
-    tab_todos, tab_shibata, tab_nagumo = st.tabs([
+    tab_todos, tab_shibata, tab_nagumo, tab_atacadao = st.tabs([
         f"Todos ({len(todos_produtos)})",
         f"Shibata ({len(shibata_lista)})",
         f"Nagumo ({len(nagumo_lista)})",
+        "Atacadão",
     ])
+
+    # Aviso de carregamento (substitui o resultado da busca anterior)
+    with tab_atacadao:
+        area_atacadao = st.empty()
+        area_atacadao.markdown("<small>⏳ Carregando itens do Atacadão...</small>", unsafe_allow_html=True)
+    titulo_atacadao = st.empty()
+    titulo_atacadao.markdown(estilo_aba_atacadao(), unsafe_allow_html=True)
 
     with tab_todos:
         render_lista(todos_produtos)
@@ -840,4 +1035,15 @@ if termo:
         """,
         height=0,
         width=0,
-            )
+    )
+
+    # --- ATACADÃO: preenchido por último, com o restante já na tela ---
+    atacadao_lista, erro_atacadao = futuro_atacadao.result()
+
+    with area_atacadao.container():
+        if erro_atacadao:
+            st.error(f"Atacadão indisponível: {erro_atacadao}")
+        if atacadao_lista or not erro_atacadao:
+            render_lista_atacadao(atacadao_lista)
+
+    titulo_atacadao.markdown(estilo_aba_atacadao(len(atacadao_lista)), unsafe_allow_html=True)
