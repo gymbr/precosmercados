@@ -679,7 +679,7 @@ def render_lista(produtos):
     if not produtos:
         st.warning("Nenhum produto encontrado.")
         return
-    st.markdown(f"<small>🔎 {len(produtos)} produto(s) encontrado(s).</small>", unsafe_allow_html=True)
+    st.markdown(f"<small>✅ {len(produtos)} produto(s) encontrado(s).</small>", unsafe_allow_html=True)
     for p in produtos:
         if p['source'] == 'shibata':
             render_shibata_item(p)
@@ -724,7 +724,7 @@ def render_lista_atacadao(produtos):
     if not produtos:
         st.warning("Nenhum produto encontrado.")
         return
-    st.markdown(f"<small>🔎 {len(produtos)} produto(s) encontrado(s).</small>", unsafe_allow_html=True)
+    st.markdown(f"<small>✅ {len(produtos)} produto(s) encontrado(s).</small>", unsafe_allow_html=True)
     for p in produtos:
         render_atacadao_item(p)
     st.markdown(f"""
@@ -979,12 +979,14 @@ if termo:
     barra_abas.markdown(html_abas(st.session_state.get("totais")), unsafe_allow_html=True)
     tab_todos, tab_shibata, tab_nagumo, tab_atacadao = [st.container(key=f"painel_{n}") for n in nomes]
 
-    # Primeira busca: as abas ficam vazias. O espaço reservado existe sempre,
+    # Primeira busca: as abas mostram só o texto de carregamento. O espaço reservado existe sempre,
     # para a lista anterior continuar na tela durante uma nova busca
     avisos_lista = []
-    for painel in (tab_todos, tab_shibata, tab_nagumo):
+    for painel in (tab_todos, tab_shibata, tab_nagumo, tab_atacadao):
         with painel:
             avisos_lista.append(st.empty())
+        if "totais" not in st.session_state:
+            avisos_lista[-1].markdown("<small>🛒 Carregando itens...</small>", unsafe_allow_html=True)
 
     memoria = memoria_buscas_em_andamento()
     if enviado:  # Enter: pesquisa de novo, com preços atualizados
@@ -1006,7 +1008,7 @@ if termo:
     if futuro_mercados.done():
         shibata_final, nagumo_final, erro_shibata = futuro_mercados.result()
     else:
-        with aviso, st.spinner("🔍 Buscando nos mercados..."):
+        with aviso, st.spinner("⏳ Buscando nos mercados..."):
             shibata_final, nagumo_final, erro_shibata = futuro_mercados.result()
 
     if erro_shibata:
