@@ -737,7 +737,7 @@ def render_lista_atacadao(produtos):
 def estilo_aba_atacadao(total=None):
     """Complementa o título da 4ª aba via CSS: círculo girando (carregando) ou a quantidade.
     Assim a aba não é recriada e o usuário não é tirado da aba em que está."""
-    seletor = '[role="tablist"] [role="tab"]:nth-of-type(4)::after'
+    seletor = '.abas label[for="aba-atacadao"]::after'
     if total is None:
         regra = """content: ""; display: inline-block; flex-shrink: 0;
             width: 10px; height: 10px; margin-left: 6px;
@@ -746,6 +746,87 @@ def estilo_aba_atacadao(total=None):
     else:
         regra = f'content: "({total})"; margin-left: 4px; white-space: nowrap;'
     return f"<style>@keyframes giro-atacadao {{ to {{ transform: rotate(360deg); }} }} {seletor} {{ {regra} }}</style>"
+
+def html_abas(totais):
+    """Barra das abas; sem totais (primeira busca) mostra só os nomes"""
+    t, s, n = [f" ({v})" for v in totais] if totais else ("", "", "")
+    opcoes = [("todos", f"Todos{t}"), ("shibata", f"Shibata{s}"), ("nagumo", f"Nagumo{n}"), ("atacadao", "Atacadão")]
+    return "<div class='abas'>" + "".join(f"<label for='aba-{i}'>{nome}</label>" for i, nome in opcoes) + "</div>"
+
+def processar_mercados(termo):
+    """Busca Shibata e Nagumo. Roda em segundo plano, por isso não desenha nada na tela."""
+    termos_busca = gerar_formas_variantes(remover_acentos(termo))
+    palavras_chave = remover_acentos(termo).split()
+
+    # --- PROCESSAMENTO SHIBATA ---
+    raw_shibata, erro_shibata = buscar_shibata(termos_busca)
+
+    vistos_shibata = set()
+    shibata_final = []
+    for p in raw_shibata:
+        pid = p.get('id')
+        if pid and pid not in vistos_shibata and p.get("disponivel", True):
+            vistos_shibata.add(pid)
+            desc = p.get('descricao', '')
+            if all(k in remover_acentos(desc) for k in palavras_chave):
+                oferta = p.get('oferta') or {}
+                preco_oferta = oferta.get('preco_oferta')
+                preco_base = p.get('preco') or 0
+                preco_final = float(preco_oferta) if (p.get('em_oferta') and preco_oferta) else float(preco_base)
+
+                p['url_final'] = f"https://www.loja.shibata.com.br/produto/{p.get('produto_id')}/{slugify(desc)}"
+
+                unidade_sigla = p.get('unidade_sigla')
+                if unidade_sigla and unidade_sigla.lower() == "grande": unidade_sigla = None
+                p['preco_str'] = formatar_preco_shibata(preco_final, p.get('quantidade_unidade_diferente'), unidade_sigla)
+                p['preco_final'] = preco_final
+
+                val_metro, _ = calcular_precos_papel(desc, preco_final)
+                _, val_folha = calcular_preco_papel_toalha(desc, preco_final)
+                val_unidade, _ = calcular_preco_unidade(desc, preco_final)
+
+                if val_unidade is None:
+                    match_ps = re.search(r"/\s*([\d.,]+)\s*(kg|g|l|ml)", p['preco_str'].lower())
+                    if match_ps:
+                        try:
+                            q = float(match_ps.group(1).replace(",", "."))
+                            u = match_ps.group(2).lower()
+                            if u == "g": q /= 1000
+                            elif u == "ml": q /= 1000
+                            if q > 0: val_unidade = preco_final / q
+                        except: pass
+
+                val_item = None
+                if re.search(r'1\s*d[uú]zia', desc.lower()):
+                    val_item = preco_final / 12
+                else:
+                    match_contavel = re.search(r'(\d+)\s*(unidades?|ovos?)\b', desc.lower())
+                    if match_contavel:
+                        try:
+                            qtd = int(match_contavel.group(1))
+                            if qtd > 1:
+                                val_item = preco_final / qtd
+                        except: pass
+
+                candidatos = [v for v in [val_metro, val_folha, val_unidade] if v is not None and v > 0]
+                if not candidatos and val_item is not None and val_item > 0:
+                    candidatos = [val_item]
+                p['sort_val'] = min(candidatos) if candidatos else preco_final
+
+                shibata_final.append(p)
+    shibata_final = sorted(shibata_final, key=lambda x: x['sort_val'] or 999)
+
+    # --- PROCESSAMENTO NAGUMO TURBO ---
+    nagumo_final = buscar_nagumo_turbo_total(termo)
+
+    return shibata_final, nagumo_final, erro_shibata
+
+def iniciar_busca(termo):
+    """Dispara a busca no servidor; ela termina mesmo com o celular em outro app"""
+    executor = ThreadPoolExecutor(max_workers=2)
+    busca = (executor.submit(processar_mercados, termo), executor.submit(buscar_atacadao, termo))
+    executor.shutdown(wait=False)
+    return busca
 
 # --- INTERFACE STREAMLIT ---
 st.set_page_config(page_title="Preços Mercados", page_icon="🛒", layout="wide")
@@ -791,154 +872,115 @@ st.markdown("""
             padding-bottom: 4px;
         }
 
-        /* Container das abas */
-        .stTabs {
-            display: flex;
-            flex-direction: column;
-        }
+        /* Lista continua com a cor normal enquanto uma nova busca carrega */
+        [data-stale="true"] { opacity: 1 !important; transition: none !important; }
 
-        /* Barra de abas (botões Todos / Nagumo / Shibata) — fica fixa */
-        [role="tablist"] {
-            position: sticky;
-            top: 0;
-            z-index: 100;
-            background: var(--background-color, #0e1117);
-            flex-shrink: 0;
-            border-bottom: 2px solid #444 !important;
-            padding-bottom: 0 !important;
-            gap: 4px !important;
-        }
+        /* Mesmo espaço pequeno acima e abaixo do "Buscando nos mercados..." */
+        .stElementContainer:has([data-testid="stSpinner"]) { margin-top: -0.7rem !important; margin-bottom: -1.7rem !important; }
 
-        /* Todas as abas — aparência padrão (inativa) */
-        [role="tab"] {
-            color: #888 !important;
-            font-weight: 500 !important;
-            font-size: 0.78rem !important;
-            padding: 6px 12px !important;
-            border-radius: 6px 6px 0 0 !important;
-            border: 1px solid transparent !important;
-            border-bottom: none !important;
-            background: transparent !important;
-            transition: color 0.15s, background 0.15s;
-        }
+        /* Caixa de busca: envia só com Enter */
+        [data-testid="stForm"] { border: none !important; padding: 0 !important; }
+        [data-testid="stFormSubmitButton"], [data-testid="InputInstructions"] { display: none !important; }
+        .stElementContainer:has([data-testid="stFormSubmitButton"]) { display: none !important; }
 
-        /* Aba selecionada — amarelo, destaque total (sem borda própria, usa só o indicador nativo abaixo) */
-        [role="tab"][aria-selected="true"] {
-            color: #FFD600 !important;
-            font-weight: 800 !important;
-            background: rgba(255, 214, 0, 0.1) !important;
-            border: 1px solid #444 !important;
-            border-bottom: none !important;
+        /* Abas próprias: o navegador controla a troca sozinho, sem depender do Streamlit */
+        input.aba-radio { display: none; }
+        .abas { display: flex; gap: 2px; border-bottom: 2px solid #444; }
+        .abas label {
+            flex: 1 1 auto; display: flex; justify-content: center; align-items: center;
+            white-space: nowrap; cursor: pointer; margin: 0; padding: 8px 2px;
+            color: #888; font-weight: 500; font-size: 0.7rem;
+            border: 1px solid transparent; border-bottom: 3px solid transparent;
+            border-radius: 6px 6px 0 0;
+            user-select: none; -webkit-tap-highlight-color: transparent;
         }
+        .abas label::after { font-size: 0.7rem; }
 
-        /* Linha indicadora embaixo da aba ativa — recolore o indicador nativo do Streamlit
-           (o nome do atributo interno muda entre versões, por isso cobrimos os possíveis seletores) */
-        [data-baseweb="tab-highlight"],
-        [data-testid="stTabsIndicator"],
-        [class*="TabHighlight"],
-        [class*="tab-highlight"],
-        .react-aria-SelectionIndicator,
-        [data-selected] .react-aria-SelectionIndicator {
-            background-color: #FFD600 !important;
-            border-color: #FFD600 !important;
-            height: 3px !important;
-            transition: none !important;
-            animation: none !important;
-        }
+        /* Abas escondidas não deixam vão: todas as listas começam na mesma altura */
+        [data-testid="stLayoutWrapper"]:has(> [class*="st-key-painel_"]) { display: contents !important; }
 
         /* Conteúdo de cada aba — rola independentemente */
-        [role="tabpanel"] {
+        [class*="st-key-painel_"] {
+            display: none !important;
             overflow-y: auto !important;
+            flex-wrap: nowrap !important;
             -webkit-overflow-scrolling: touch;
-            /* Altura = tela - título - campo de busca - barra de abas */
             max-height: calc(100vh - 130px) !important;
             padding: 6px 4px 12px 4px;
             scrollbar-width: thin;
             scrollbar-color: gray transparent;
         }
-        [role="tabpanel"]::-webkit-scrollbar { width: 6px; background: transparent; }
-        [role="tabpanel"]::-webkit-scrollbar-track { background: transparent; }
-        [role="tabpanel"]::-webkit-scrollbar-thumb { background-color: gray; border-radius: 3px; }
-        [role="tabpanel"]::-webkit-scrollbar-thumb:hover { background-color: #aaa; }
+        [class*="st-key-painel_"] > * { flex-shrink: 0; }
+
+        /* Aba escolhida (sem escolha ainda = Todos) */
+        .stApp:has(#aba-todos:checked) .st-key-painel_todos, .stApp:not(:has(.aba-radio:checked)) .st-key-painel_todos { display: flex !important; }
+        .stApp:has(#aba-todos:checked) .abas label[for="aba-todos"], .stApp:not(:has(.aba-radio:checked)) .abas label[for="aba-todos"] {
+            color: #FFD600; font-weight: 800; background: rgba(255,214,0,0.1);
+            border-color: #444; border-bottom-color: #FFD600; }
+        .stApp:has(#aba-shibata:checked) .st-key-painel_shibata { display: flex !important; }
+        .stApp:has(#aba-shibata:checked) .abas label[for="aba-shibata"] {
+            color: #FFD600; font-weight: 800; background: rgba(255,214,0,0.1);
+            border-color: #444; border-bottom-color: #FFD600; }
+        .stApp:has(#aba-nagumo:checked) .st-key-painel_nagumo { display: flex !important; }
+        .stApp:has(#aba-nagumo:checked) .abas label[for="aba-nagumo"] {
+            color: #FFD600; font-weight: 800; background: rgba(255,214,0,0.1);
+            border-color: #444; border-bottom-color: #FFD600; }
+        .stApp:has(#aba-atacadao:checked) .st-key-painel_atacadao { display: flex !important; }
+        .stApp:has(#aba-atacadao:checked) .abas label[for="aba-atacadao"] {
+            color: #FFD600; font-weight: 800; background: rgba(255,214,0,0.1);
+            border-color: #444; border-bottom-color: #FFD600; }
     </style>
 """, unsafe_allow_html=True)
 
 st.markdown("<h6>🛒 Preços Mercados</h6>", unsafe_allow_html=True)
-termo = st.text_input("🔎 Digite o nome do produto:", "Banana").strip()
+# Guarda os resultados no servidor: voltar para a página não pesquisa de novo
+@st.cache_resource(ttl=1800, show_spinner=False)
+def memoria_buscas_em_andamento():
+    return {}
+
+with st.form("busca", border=False):
+    termo_digitado = st.text_input("🔎 Digite o nome do produto:", "Banana")
+    enviado = st.form_submit_button("Buscar")
+termo = termo_digitado.strip()
 
 if termo:
-    termos_busca = gerar_formas_variantes(remover_acentos(termo))
-    palavras_chave = remover_acentos(termo).split()
+    aviso = st.empty()  # spinner e erros, sempre logo abaixo da pesquisa
 
-    # Atacadão começa junto, em paralelo, mas ninguém espera por ele aqui
-    executor_atacadao = ThreadPoolExecutor(max_workers=1)
-    futuro_atacadao = executor_atacadao.submit(buscar_atacadao, termo)
-    executor_atacadao.shutdown(wait=False)
+    # --- ABAS (aparecem antes dos itens) ---
+    nomes = ["todos", "shibata", "nagumo", "atacadao"]
+    st.markdown("".join(f"<input type='radio' class='aba-radio' name='aba' id='aba-{n}'/>" for n in nomes), unsafe_allow_html=True)
+    barra_abas = st.empty()
+    barra_abas.markdown(html_abas(st.session_state.get("totais")), unsafe_allow_html=True)
+    tab_todos, tab_shibata, tab_nagumo, tab_atacadao = [st.container(key=f"painel_{n}") for n in nomes]
 
-    with st.spinner("🔍 Buscando nos mercados..."):
-        # --- PROCESSAMENTO SHIBATA ---
-        raw_shibata, erro_shibata = buscar_shibata(termos_busca)
+    # Primeira busca: ainda não há lista para mostrar. O espaço do aviso existe sempre,
+    # para a lista anterior continuar na tela durante uma nova busca
+    avisos_lista = []
+    for painel in (tab_todos, tab_shibata, tab_nagumo):
+        with painel:
+            avisos_lista.append(st.empty())
+        if "totais" not in st.session_state:
+            avisos_lista[-1].markdown("<small>⏳ Carregando itens...</small>", unsafe_allow_html=True)
 
-        vistos_shibata = set()
-        shibata_final = []
-        for p in raw_shibata:
-            pid = p.get('id')
-            if pid and pid not in vistos_shibata and p.get("disponivel", True):
-                vistos_shibata.add(pid)
-                desc = p.get('descricao', '')
-                if all(k in remover_acentos(desc) for k in palavras_chave):
-                    oferta = p.get('oferta') or {}
-                    preco_oferta = oferta.get('preco_oferta')
-                    preco_base = p.get('preco') or 0
-                    preco_final = float(preco_oferta) if (p.get('em_oferta') and preco_oferta) else float(preco_base)
+    memoria = memoria_buscas_em_andamento()
+    if enviado:  # Enter: pesquisa de novo, com preços atualizados
+        memoria.pop(termo, None)
+        st.session_state["buscas_feitas"] = st.session_state.get("buscas_feitas", 0) + 1
+    # Se a página reconectar no meio da busca, continua a mesma em vez de recomeçar
+    busca = memoria.get(termo)
+    if busca is None:
+        if len(memoria) >= 30: memoria.clear()
+        busca = memoria[termo] = iniciar_busca(termo)
+    futuro_mercados, futuro_atacadao = busca
 
-                    p['url_final'] = f"https://www.loja.shibata.com.br/produto/{p.get('produto_id')}/{slugify(desc)}"
-
-                    unidade_sigla = p.get('unidade_sigla')
-                    if unidade_sigla and unidade_sigla.lower() == "grande": unidade_sigla = None
-                    p['preco_str'] = formatar_preco_shibata(preco_final, p.get('quantidade_unidade_diferente'), unidade_sigla)
-                    p['preco_final'] = preco_final
-
-                    val_metro, _ = calcular_precos_papel(desc, preco_final)
-                    _, val_folha = calcular_preco_papel_toalha(desc, preco_final)
-                    val_unidade, _ = calcular_preco_unidade(desc, preco_final)
-
-                    if val_unidade is None:
-                        match_ps = re.search(r"/\s*([\d.,]+)\s*(kg|g|l|ml)", p['preco_str'].lower())
-                        if match_ps:
-                            try:
-                                q = float(match_ps.group(1).replace(",", "."))
-                                u = match_ps.group(2).lower()
-                                if u == "g": q /= 1000
-                                elif u == "ml": q /= 1000
-                                if q > 0: val_unidade = preco_final / q
-                            except: pass
-
-                    val_item = None
-                    if re.search(r'1\s*d[uú]zia', desc.lower()):
-                        val_item = preco_final / 12
-                    else:
-                        match_contavel = re.search(r'(\d+)\s*(unidades?|ovos?)\b', desc.lower())
-                        if match_contavel:
-                            try:
-                                qtd = int(match_contavel.group(1))
-                                if qtd > 1:
-                                    val_item = preco_final / qtd
-                            except: pass
-
-                    candidatos = [v for v in [val_metro, val_folha, val_unidade] if v is not None and v > 0]
-                    if not candidatos and val_item is not None and val_item > 0:
-                        candidatos = [val_item]
-                    p['sort_val'] = min(candidatos) if candidatos else preco_final
-
-                    shibata_final.append(p)
-        shibata_final = sorted(shibata_final, key=lambda x: x['sort_val'] or 999)
-
-        # --- PROCESSAMENTO NAGUMO TURBO ---
-        nagumo_final = buscar_nagumo_turbo_total(termo)
+    if futuro_mercados.done():
+        shibata_final, nagumo_final, erro_shibata = futuro_mercados.result()
+    else:
+        with aviso, st.spinner("🔍 Buscando nos mercados..."):
+            shibata_final, nagumo_final, erro_shibata = futuro_mercados.result()
 
     if erro_shibata:
-        st.error(f"Shibata indisponível: {erro_shibata}")
+        aviso.error(f"Shibata indisponível: {erro_shibata}")
 
     # --- LISTA UNIFICADA (Shibata + Nagumo misturados, ordenados por preço) ---
     todos_produtos = []
@@ -951,13 +993,8 @@ if termo:
     nagumo_lista  = [p for p in todos_produtos if p['source'] == 'nagumo']
     shibata_lista = [p for p in todos_produtos if p['source'] == 'shibata']
 
-    # --- ABAS ---
-    tab_todos, tab_shibata, tab_nagumo, tab_atacadao = st.tabs([
-        f"Todos ({len(todos_produtos)})",
-        f"Shibata ({len(shibata_lista)})",
-        f"Nagumo ({len(nagumo_lista)})",
-        "Atacadão",
-    ])
+    st.session_state["totais"] = (len(todos_produtos), len(shibata_lista), len(nagumo_lista))
+    barra_abas.markdown(html_abas(st.session_state["totais"]), unsafe_allow_html=True)
 
     # Aviso de carregamento (substitui o resultado da busca anterior)
     with tab_atacadao:
@@ -965,6 +1002,9 @@ if termo:
         area_atacadao.markdown("<small>⏳ Carregando itens do Atacadão...</small>", unsafe_allow_html=True)
     titulo_atacadao = st.empty()
     titulo_atacadao.markdown(estilo_aba_atacadao(), unsafe_allow_html=True)
+
+    for aviso_lista in avisos_lista:
+        aviso_lista.empty()
 
     with tab_todos:
         render_lista(todos_produtos)
@@ -975,66 +1015,17 @@ if termo:
     with tab_shibata:
         render_lista(shibata_lista)
 
-    # --- ROLAR PARA O TOPO AO FAZER NOVA BUSCA ---
-    # O timestamp garante que o Streamlit recrie o iframe e re-execute o script
+    # --- ROLAR PARA O TOPO SOMENTE EM NOVA BUSCA ---
     components.html(
         f"""
         <script>
-            /* {termo} | {time.time()} */
+            /* {st.session_state.get("buscas_feitas", 0)} */
             function scrollToTop() {{
-                const panels = window.parent.document.querySelectorAll('[role="tabpanel"]');
+                const panels = window.parent.document.querySelectorAll('[class*="st-key-painel_"]');
                 panels.forEach(function(panel) {{ panel.scrollTop = 0; }});
             }}
             scrollToTop();
-            setTimeout(scrollToTop, 150);
             setTimeout(scrollToTop, 400);
-            setTimeout(scrollToTop, 800);
-
-            /* Força a cor amarela na linha indicadora nativa da aba ativa,
-               não importa o nome/atributo interno usado pelo Streamlit */
-            function fixIndicatorColor() {{
-                const doc = window.parent.document;
-                const tablist = doc.querySelector('[role="tablist"]');
-                if (!tablist) return;
-                const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
-                Array.from(tablist.children).forEach(function(child) {{
-                    if (!tabs.includes(child)) {{
-                        /* Este filho não é um botão de aba: é o indicador nativo */
-                        child.style.setProperty('background-color', '#FFD600', 'important');
-                        child.style.setProperty('border-color', '#FFD600', 'important');
-                        child.style.setProperty('color', '#FFD600', 'important');
-                    }}
-                }});
-            }}
-            fixIndicatorColor();
-            setTimeout(fixIndicatorColor, 150);
-            setTimeout(fixIndicatorColor, 400);
-            setTimeout(fixIndicatorColor, 800);
-
-            /* Reaplica sempre que o usuário clicar em outra aba (troca não recarrega o iframe) */
-            (function attachTabClickListeners() {{
-                const doc = window.parent.document;
-                const tablist = doc.querySelector('[role="tablist"]');
-                if (!tablist) return;
-                tablist.querySelectorAll('[role="tab"]').forEach(function(tabBtn) {{
-                    tabBtn.addEventListener('click', function() {{
-                        setTimeout(fixIndicatorColor, 50);
-                        setTimeout(fixIndicatorColor, 200);
-                        setTimeout(fixIndicatorColor, 500);
-                    }});
-                }});
-            }})();
-
-            /* Observa mudanças no DOM da barra de abas (troca de estilo/atributos) e reaplica */
-            (function observeTablist() {{
-                const doc = window.parent.document;
-                const tablist = doc.querySelector('[role="tablist"]');
-                if (!tablist || !window.parent.MutationObserver) return;
-                const observer = new window.parent.MutationObserver(function() {{
-                    fixIndicatorColor();
-                }});
-                observer.observe(tablist, {{ attributes: true, childList: true, subtree: true }});
-            }})();
         </script>
         """,
         height=0,
@@ -1043,6 +1034,8 @@ if termo:
 
     # --- ATACADÃO: preenchido por último, com o restante já na tela ---
     atacadao_lista, erro_atacadao = futuro_atacadao.result()
+    if erro_shibata or erro_atacadao:
+        memoria.pop(termo, None)  # busca com falha não fica guardada
 
     with area_atacadao.container():
         if erro_atacadao:
