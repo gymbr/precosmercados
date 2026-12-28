@@ -753,6 +753,29 @@ def html_abas(totais):
     opcoes = [("todos", f"Todos{t}"), ("shibata", f"Shibata{s}"), ("nagumo", f"Nagumo{n}"), ("atacadao", "Atacadão")]
     return "<div class='abas'>" + "".join(f"<label for='aba-{i}'>{nome}</label>" for i, nome in opcoes) + "</div>"
 
+def rolar_listas_para_o_topo(etapa):
+    """Volta as listas de todas as abas ao topo. O script só roda de novo em uma nova busca."""
+    components.html(
+        f"""
+        <script>
+            /* {etapa} {st.session_state.get("buscas_feitas", 0)} */
+            function scrollToTop() {{
+                const panels = window.parent.document.querySelectorAll('[class*="st-key-painel_"]');
+                panels.forEach(function(panel) {{
+                    /* aba escondida não aceita rolagem: é exibida só durante o ajuste, sem aparecer na tela */
+                    panel.style.setProperty('display', 'flex', 'important');
+                    panel.scrollTop = 0;
+                    panel.style.removeProperty('display');
+                }});
+            }}
+            scrollToTop();
+            setTimeout(scrollToTop, 400);
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
 def processar_mercados(termo):
     """Busca Shibata e Nagumo. Roda em segundo plano, por isso não desenha nada na tela."""
     termos_busca = gerar_formas_variantes(remover_acentos(termo))
@@ -1019,21 +1042,7 @@ if termo:
         render_lista(shibata_lista)
 
     # --- ROLAR PARA O TOPO SOMENTE EM NOVA BUSCA ---
-    components.html(
-        f"""
-        <script>
-            /* {st.session_state.get("buscas_feitas", 0)} */
-            function scrollToTop() {{
-                const panels = window.parent.document.querySelectorAll('[class*="st-key-painel_"]');
-                panels.forEach(function(panel) {{ panel.scrollTop = 0; }});
-            }}
-            scrollToTop();
-            setTimeout(scrollToTop, 400);
-        </script>
-        """,
-        height=0,
-        width=0,
-    )
+    rolar_listas_para_o_topo("mercados")
 
     # --- ATACADÃO: preenchido por último, com o restante já na tela ---
     atacadao_lista, erro_atacadao = futuro_atacadao.result()
@@ -1047,3 +1056,4 @@ if termo:
             render_lista_atacadao(atacadao_lista)
 
     titulo_atacadao.markdown(estilo_aba_atacadao(len(atacadao_lista)), unsafe_allow_html=True)
+    rolar_listas_para_o_topo("atacadao")  # a lista do Atacadão chega depois das outras
