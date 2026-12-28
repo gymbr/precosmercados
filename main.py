@@ -979,19 +979,23 @@ if termo:
     barra_abas.markdown(html_abas(st.session_state.get("totais")), unsafe_allow_html=True)
     tab_todos, tab_shibata, tab_nagumo, tab_atacadao = [st.container(key=f"painel_{n}") for n in nomes]
 
-    # Primeira busca: ainda não há lista para mostrar. O espaço do aviso existe sempre,
+    # Primeira busca: as abas ficam vazias. O espaço reservado existe sempre,
     # para a lista anterior continuar na tela durante uma nova busca
     avisos_lista = []
     for painel in (tab_todos, tab_shibata, tab_nagumo):
         with painel:
             avisos_lista.append(st.empty())
-        if "totais" not in st.session_state:
-            avisos_lista[-1].markdown("<small>⏳ Carregando itens...</small>", unsafe_allow_html=True)
 
     memoria = memoria_buscas_em_andamento()
     if enviado:  # Enter: pesquisa de novo, com preços atualizados
         memoria.pop(termo, None)
         st.session_state["buscas_feitas"] = st.session_state.get("buscas_feitas", 0) + 1
+    # Primeiro acesso: não reaproveita resultado pronto, busca de novo
+    if "acesso_iniciado" not in st.session_state:
+        st.session_state["acesso_iniciado"] = True
+        anterior = memoria.get(termo)
+        if anterior and all(f.done() for f in anterior):
+            memoria.pop(termo, None)
     # Se a página reconectar no meio da busca, continua a mesma em vez de recomeçar
     busca = memoria.get(termo)
     if busca is None:
