@@ -8,7 +8,7 @@ import time
 import math
 import uuid
 from bs4 import BeautifulSoup
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 
 # --- CONFIGURAÇÕES E CONSTANTES ---
 ORG_ID = "161"
@@ -781,6 +781,11 @@ def processar_mercados(termo):
     termos_busca = gerar_formas_variantes(remover_acentos(termo))
     palavras_chave = remover_acentos(termo).split()
 
+    # Nagumo é buscado ao mesmo tempo que o Shibata, para a espera ser só a do mais lento
+    executor = ThreadPoolExecutor(max_workers=1)
+    futuro_nagumo = executor.submit(buscar_nagumo_turbo_total, termo)
+    executor.shutdown(wait=False)
+
     # --- PROCESSAMENTO SHIBATA ---
     raw_shibata, erro_shibata = buscar_shibata(termos_busca)
 
@@ -840,14 +845,20 @@ def processar_mercados(termo):
     shibata_final = sorted(shibata_final, key=lambda x: x['sort_val'] or 999)
 
     # --- PROCESSAMENTO NAGUMO TURBO ---
-    nagumo_final = buscar_nagumo_turbo_total(termo)
+    nagumo_final = futuro_nagumo.result()
 
     return shibata_final, nagumo_final, erro_shibata
 
 def iniciar_busca(termo):
     """Dispara a busca no servidor; ela termina mesmo com o celular em outro app"""
     executor = ThreadPoolExecutor(max_workers=2)
-    busca = (executor.submit(processar_mercados, termo), executor.submit(buscar_atacadao, termo))
+    futuro_mercados = executor.submit(processar_mercados, termo)
+
+    def atacadao_depois():
+        wait([futuro_mercados])  # só começa quando Shibata e Nagumo terminam, sem disputar com eles
+        return buscar_atacadao(termo)
+
+    busca = (futuro_mercados, executor.submit(atacadao_depois))
     executor.shutdown(wait=False)
     return busca
 
