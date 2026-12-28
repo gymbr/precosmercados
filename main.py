@@ -876,7 +876,10 @@ st.markdown("""
         [data-stale="true"] { opacity: 1 !important; transition: none !important; }
 
         /* Mesmo espaço pequeno acima e abaixo do "Buscando nos mercados..." */
-        .stElementContainer:has([data-testid="stSpinner"]) { margin-top: -0.7rem !important; margin-bottom: -1.7rem !important; }
+        .stElementContainer:has([data-testid="stSpinner"]) { margin-top: -0.7rem !important; margin-bottom: 0 !important; }
+        /* Sem busca em andamento, as abas ficam logo abaixo da pesquisa */
+        .stElementContainer:has(input.aba-radio) { display: none !important; }
+        .stElementContainer:has(.abas) { margin-top: -0.7rem !important; }
 
         /* Caixa de busca: envia só com Enter */
         [data-testid="stForm"] { border: none !important; padding: 0 !important; }
