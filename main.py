@@ -268,6 +268,15 @@ def fetch_api_nagumo(url):
     except: pass
     return {}
 
+def preco_sem_cartao(flag):
+    """Preço da etiqueta que vale sem o Cartão Nagumo (0 se não houver)"""
+    # Na etiqueta do cartão, valueFlag é o preço no cartão e regularValue é o do Meu Nagumo
+    campo = 'regularValue' if flag.get('flagType') == 'cartao-nagumo' else 'valueFlag'
+    try:
+        return float(flag.get(campo) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
 def buscar_nagumo_turbo_total(termo_usuario):
     palavras_chave = remover_acentos(termo_usuario).split()
     if not palavras_chave: return []
@@ -313,14 +322,12 @@ def buscar_nagumo_turbo_total(termo_usuario):
             list_price = p.get('price', {}).get('list')
             preco_normal = float(list_price.get('value', 0)) if (list_price and list_price.get('value')) else preco_final
 
-            for flag in p.get('flagtypes', []):
-                if flag.get('valueFlag'):
-                    try:
-                        val_flag = float(flag['valueFlag'])
-                        if val_flag < preco_final and val_flag > 0:
-                            preco_normal = preco_final
-                            preco_final = val_flag
-                    except: pass
+            preco_base = preco_final
+            for flag in p.get('flagtypes') or []:
+                valor = preco_sem_cartao(flag)
+                if 0 < valor < preco_final:
+                    preco_normal = preco_base
+                    preco_final = valor
 
             has_promo = (preco_final < preco_normal and preco_normal > 0)
             is_weighable = p.get('weighable', False)
